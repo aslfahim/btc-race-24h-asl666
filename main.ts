@@ -12,7 +12,9 @@
 //     narrowed past the entry band — so 30 bars is the honest confirmation).
 //   - Exit, the whole position: the close reaches VWAP + 150 bps (reversion
 //     overshoot), or a 150 bps trailing stop from the peak close since entry, or
-//     480 bars (8 h) after the entry decision, whichever comes first.
+//     480 bars (8 h) after the entry decision, whichever comes first. After an
+//     exit the bot waits 30 bars before any new entry, so one dip is never
+//     bought twice in a row.
 //   - One trade at a time, long only, no leverage. A full-size round trip costs
 //     ~43 bps at dev pool depth, so the bot trades at most a few times per day
 //     and never chases chop: it stays flat until a real discount appears.
@@ -47,6 +49,10 @@ let nBars = 0;
 let peakClose: bigint | null = null;
 /** Batch seq of the entry decision, or null while flat. */
 let entrySeq: number | null = null;
+/** Batch seq of the last exit decision; a fresh entry waits this long after it. */
+let lastExitSeq: number | null = null;
+/** Bars to wait after an exit before a new entry (avoids re-buying one dip twice). */
+const REENTRY_COOLDOWN_BARS = 30;
 
 function vwap(): bigint | null {
   if (nBars === 0) return null;
@@ -75,7 +81,8 @@ await runBars({
       if (ago === null || ago === undefined) return [];
       const discounted = close * 10_000n <= vw * (10_000n - DISCOUNT_BPS);
       const rising = close > ago;
-      if (!discounted || !rising) return [];
+      const cooledDown = lastExitSeq === null || state.seq - lastExitSeq >= REENTRY_COOLDOWN_BARS;
+      if (!discounted || !rising || !cooledDown) return [];
       const cash = state.cash;
       if (cash < BigInt(state.hello.fees.min_notional_quote_units)) return [];
       const buy: BuyInput = {
@@ -94,6 +101,7 @@ await runBars({
     const stale = entrySeq !== null && state.seq - entrySeq >= MAX_HOLD_BARS;
     if (entrySeq === null) entrySeq = state.seq;
     if (!overshoot && !trailed && !stale) return [];
+    lastExitSeq = state.seq;
     const sell: SellInput = {
       side: 'sell',
       symbol: SYMBOL,
